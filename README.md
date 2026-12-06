@@ -39,7 +39,7 @@
 
 ## Edge Cases & Fault Tolerance
 - **Worker — Empty reduce input (`files == []`):** Must still write an empty output file and send `{:reduce, self(), n, out_file}` (12 marks).
-- **Master — Barrier:** Never assign any reduce task until *all* map tasks have completed.
+- **Master — Barrier:** Never assign any reduce task until all map tasks have completed.
 - **Master — Worker crash (`{:DOWN, ...}`):** Monitor workers on `{:idle, pid}` via `Process.monitor(pid)`. If a busy worker crashes, re-queue its task; if an idle worker crashes, remove it from idle list.
 - **Master — Stragglers (5000ms):** If a task is not completed within 5 seconds of assignment, re-queue it for another worker (do not kill the slow worker).
 - **Master — Duplicate completions:** Accept only the first completion for task `n`; ignore later completions for `n`, though that worker still becomes idle again.
