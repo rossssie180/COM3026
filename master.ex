@@ -26,6 +26,7 @@ defmodule Master do
       map_done: 0,
       map_outputs: %{},
       reduce_out: %{},
+      reduce_queue: [],
       reduce_done: 0,
       reduce_sent: 0
     }
@@ -73,7 +74,7 @@ defmodule Master do
                                 # stores the map output to be processed by
                                 # reduce task r
           IO.puts("Got map task complete from worker #{inspect(pid)}")
-          # TODO: add your code here
+
           # Store each map output file under its reducer ID
           map_outputs =
             Enum.reduce(files, state.map_outputs, fn {r, file}, acc ->
@@ -82,8 +83,8 @@ defmodule Master do
               end)
             end)
 
-          # TODO: if all map tasks done, send them to then do a redue task with all other aviable works
-          # TODO: if not all map tasks done, send worker to idle workers
+          map_completed = state.map_done + 1
+          state = %{state | map_done: map_completed, map_outputs: map_outputs}
 
           cond do
             state.map_sent < state.num_map_tasks -> # can assine to a new map tasks
@@ -94,47 +95,67 @@ defmodule Master do
               # updates the number of map tasks that have been sent
               %{state | map_sent: state.map_sent + 1}
 
-            state.map_done == state.num_map_tasks -> # send to do reduse task, with all idle workers
+            map_completed == state.num_map_tasks -> # send to do reduse task, with all idle workers
               # Get the workers available
               workers = [pid | state.idle_workers]
-              # loop for all workers
-              # checks to see if totule workers is > the Rn
-              # if yes : loop Rn
-              # if no : loop workers
-              if length(state.idle_workers) < state.nR do # send nR number of workers
+              # Create a queue containing all reducer IDs
+              reduce_queue = Enum.to_list(0..(state.nR - 1))
+              state = %{state | reduce_queue: reduce_queue}
 
-              else # send all workers
-                # Assign one reduce task to each available worker
-                workers
-                |> Enum.take(state.nR)
-                |> Enum.with_index()
-                |> Enum.each(fn {worker, reducer_id} ->
-                  files = Map.get(map_outputs, reducer_id, [])
-                  send(worker, {:reduce, reducer_id, files})
-                end)
-              end
+              # Assign reduce tasks to available workers
+              Enum.reduce(workers, state, fn worker acc ->
+                case acc.reduce_queue do
+                  [r | remaining] ->
+                    # Get all map output files for this reducer
+                    reducer_files = Map.get(acc.map_outputs, r, [])
 
-            state.map_sent != state.map_done -> # waiting for all map tasks to finsh but all map task are assind
+                    # Send the reduce task
+                    send(worker, {:reduce, r, reducer_files})
+
+                    IO.puts("Sent reduce task #{r} to #{inspect(worker)}")
+
+                    # Remove the assigned task from the queue
+                    %{acc | reduce_queue: remaining}
+
+                  [] ->
+                    # No reduce tasks left, worker becomes idle
+                    %{acc | idle_workers: [worker | acc.idle_workers]}
+                  end
+              end)
+
+            true -> # waiting for all map tasks to finsh but all map task are assind
               %{state | idle_workers: [pid | state.idle_workers]}
+
           end
-          # Don't forget to return state at the end
-          %{state | map_outputs: map_outputs, map_done: state.map_done + 1}
 
         # reduce worker completes
         {:reduce, pid, n, file} -> # Worker pid has completed reduce task n. file stores the output of the task.
           IO.puts("Got reduce task complete from worker #{inspect(pid)}")
           # TODO: add your code here
-          reduce_out =
-            Map.put(state.reduce_out, n, file)
+          reduce_out = Map.put(state.reduce_out, n, file)
+          state = %{state | reduce_out: reduce_out}
 
           # Don't forget to return state at the end
           # TODO: if all reduce tasks done, dont send new tasks out
           # TODO: if not all reduce tasks done, send new reduse task out
-          cond do
+          case state.reduce_queue do
+            [r | remaining] ->
+              # Get all map output files for this reducer
+              reducer_files = Map.get(acc.map_outputs, r, [])
 
+              # Send the reduce task
+              send(worker, {:reduce, r, reducer_files})
+
+              IO.puts("Sent reduce task #{r} to #{inspect(worker)}")
+
+              # Remove the assigned task from the queue
+              %{acc | reduce_queue: remaining}
+
+            [] ->
+              # No reduce tasks left, worker becomes idle
+              %{acc | idle_workers: [worker | acc.idle_workers]}
           end
 
-          %{state | reduce_out: reduce_out}
 
         # failed worker
         {:DOWN, _, :process, pid, reason} ->
