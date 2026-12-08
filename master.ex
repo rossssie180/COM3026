@@ -27,7 +27,6 @@ defmodule Master do
       map_outputs: %{},
       reduce_out: %{},
       reduce_queue: [],
-      reduce_done: 0,
       reduce_sent: 0,
       active_tasks: %{},
       completed_maps: MapSet.new(),
@@ -47,7 +46,6 @@ defmodule Master do
         {:idle, pid} -> # handshake by which worker pid announces that it is available
           IO.puts("Got idle from worker #{inspect(pid)}: handshake")
           Process.monitor(pid)
-          # TODO: add your code here
 
           cond do
             state.map_sent < state.num_map_tasks -> # send to do map task
@@ -136,13 +134,10 @@ defmodule Master do
         # reduce worker completes
         {:reduce, pid, n, file} -> # Worker pid has completed reduce task n. file stores the output of the task.
           IO.puts("Got reduce task complete from worker #{inspect(pid)}")
-          # TODO: add your code here
+
           reduce_out = Map.put(state.reduce_out, n, file)
           state = %{state | reduce_out: reduce_out}
 
-          # Don't forget to return state at the end
-          # TODO: if all reduce tasks done, dont send new tasks out
-          # TODO: if not all reduce tasks done, send new reduse task out
           case state.reduce_queue do
             [r | remaining] ->
               # Get all map output files for this reducer
