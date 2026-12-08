@@ -28,7 +28,12 @@ defmodule Master do
       reduce_out: %{},
       reduce_queue: [],
       reduce_done: 0,
-      reduce_sent: 0
+      reduce_sent: 0,
+      active_tasks: %{},
+      completed_maps: MapSet.new(),
+      completed_reduces: MapSet.new(),
+      pending_maps: [],
+      pending_reduces: []
     }
 
     run(state)
@@ -103,7 +108,7 @@ defmodule Master do
               state = %{state | reduce_queue: reduce_queue}
 
               # Assign reduce tasks to available workers
-              Enum.reduce(workers, state, fn worker acc ->
+              Enum.reduce(workers, state, fn worker, acc ->
                 case acc.reduce_queue do
                   [r | remaining] ->
                     # Get all map output files for this reducer
@@ -160,10 +165,54 @@ defmodule Master do
         # failed worker
         {:DOWN, _, :process, pid, reason} ->
           IO.puts("worker #{inspect(pid)} is down")
-          # TODO: add your code here
 
-          # Don't forget to return state at the end
-          %{state | _}
+          #remove idle worker
+          idle_workers = List.delete(state.idle_workers, pid)
+          #pop the task that was assiigned
+          {task, active_tasks} = Map.pop(state.active_tasks, pid)
+
+          case task do
+            {:map, n} ->
+              #ressign if not completed
+              if MapSet.member?(state.completed_maps, n) do
+                %{state | active_tasks: active_tasks, idle_workers: idle_workers}
+              else
+                case idle_workers do
+                  [next_worker | rest_idle] ->
+                    split = Enum.at(state.files, n)
+                    send(next_worker, {:map, n, split, state.nR})
+                    #5sec straggler timer start
+                    active_tasks = Map.put(active_tasks, next_worker, {:map, n})
+                    %{state | active_tasks: active_tasks, idle_workers: rest_idle}
+
+                  [] ->
+                    #no idle workers wait for one to become idle
+                    pending_maps = Enum.uniq([n | state.pending_maps])
+                    %{state | active_tasks: active_tasks, idle_workers: idle_workers, pending_maps: pending_maps}
+                end
+              end
+
+            {:reduce, n} ->
+              if MapSet.member?(state.completed_reduces, n) do
+                %{state | active_tasks: active_tasks, idle_workers: idle_workers}
+              else
+                case idle_workers do
+                  [next_worker | rest_idle] ->
+                    files = Map.get(state.map_outputs, n, [])
+                    send(next_worker, {:reduce, n, files})
+                    #5sec straggler timer start
+                    active_tasks = Map.put(active_tasks, next_worker, {:reduce, n})
+                    %{state | active_tasks: active_tasks, idle_workers: rest_idle}
+
+                  [] ->
+                    pending_reduces = Enum.uniq([n | state.pending_reduces])
+                    %{state | active_tasks: active_tasks, idle_workers: [], pending_reduces: pending_reduces}
+                end
+              end
+
+              nil ->
+              %{state | active_tasks: active_tasks, idle_workers: idle_workers}
+          end
 
         end # receive
 
