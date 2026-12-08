@@ -43,33 +43,29 @@ defmodule Master do
           Process.monitor(pid)
           # TODO: add your code here
 
-          # send to do map task
-          if state.map_sent < state.num_map_tasks do
-            # takes the next file
-            split = Enum.at(state.files, state.map_sent)
-            # sends to worker the id of the file, the file and the number of reduce tasks
-            send(pid, {:map, state.map_sent, split, state.nR})
-            # updates the number of map tasks that have been sent
-            %{state | map_sent: state.map_sent + 1}
-          else
-            %{state | idle_workers: [pid | state.idle_workers]}
+          cond do
+            state.map_sent < state.num_map_tasks -> # send to do map task
+              # takes the next file
+              split = Enum.at(state.files, state.map_sent)
+              # sends to worker the id of the file, the file and the number of reduce tasks
+              send(pid, {:map, state.map_sent, split, state.nR})
+              # updates the number of map tasks that have been sent
+              %{state | map_sent: state.map_sent + 1}
+
+            state.map_done == state.num_map_tasks -> # send to do reduse task
+              # takes the next file
+              split = Enum.at(state.map_outputs, state.reduce_sent)
+              # sends to worker the id of the file, the file and the number of reduce tasks
+              send(pid, {:reduce, state.reduce_sent, files})
+              # updates the number of map tasks that have been sent
+              %{state | reduce_sent: state.reduce_sent + 1}
+
+            state.map_sent != state.map_done -> # waiting for all map tasks to finsh but all map task are assind
+              %{state | idle_workers: [pid | state.idle_workers]}
+
+            true -> # all jobs assined / done
+              state
           end
-
-
-          # send to do reduse task
-          if state.map_done == state.num_map_tasks do
-            # takes the next file
-            split = Enum.at(state.map_outputs, state.reduce_sent)
-            # sends to worker the id of the file, the file and the number of reduce tasks
-            send(pid, {:reduce, state.reduce_sent, files})
-            # updates the number of map tasks that have been sent
-            %{state | reduce_sent: state.reduce_sent + 1}
-          else
-            %{state | idle_workers: [pid | state.idle_workers]}
-          end
-
-          # Don't forget to return state at the end
-          %{state | idle_workers: [pid | state.idle_workers]}
 
         # map worker completes
         {:map, pid, n, files} -> # Worker pid has completed map task n. list
@@ -86,6 +82,41 @@ defmodule Master do
               end)
             end)
 
+          # TODO: if all map tasks done, send them to then do a redue task with all other aviable works
+          # TODO: if not all map tasks done, send worker to idle workers
+
+          cond do
+            state.map_sent < state.num_map_tasks -> # can assine to a new map tasks
+              # takes the next file
+              split = Enum.at(state.files, state.map_sent)
+              # sends to worker the id of the file, the file and the number of reduce tasks
+              send(pid, {:map, state.map_sent, split, state.nR})
+              # updates the number of map tasks that have been sent
+              %{state | map_sent: state.map_sent + 1}
+
+            state.map_done == state.num_map_tasks -> # send to do reduse task, with all idle workers
+              # Get the workers available
+              workers = [pid | state.idle_workers]
+              # loop for all workers
+              # checks to see if totule workers is > the Rn
+              # if yes : loop Rn
+              # if no : loop workers
+              if length(state.idle_workers) < state.nR do # send nR number of workers
+
+              else # send all workers
+                # Assign one reduce task to each available worker
+                workers
+                |> Enum.take(state.nR)
+                |> Enum.with_index()
+                |> Enum.each(fn {worker, reducer_id} ->
+                  files = Map.get(map_outputs, reducer_id, [])
+                  send(worker, {:reduce, reducer_id, files})
+                end)
+              end
+
+            state.map_sent != state.map_done -> # waiting for all map tasks to finsh but all map task are assind
+              %{state | idle_workers: [pid | state.idle_workers]}
+          end
           # Don't forget to return state at the end
           %{state | map_outputs: map_outputs, map_done: state.map_done + 1}
 
@@ -97,6 +128,12 @@ defmodule Master do
             Map.put(state.reduce_out, n, file)
 
           # Don't forget to return state at the end
+          # TODO: if all reduce tasks done, dont send new tasks out
+          # TODO: if not all reduce tasks done, send new reduse task out
+          cond do
+
+          end
+
           %{state | reduce_out: reduce_out}
 
         # failed worker
