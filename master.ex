@@ -26,7 +26,7 @@ defmodule Master do
       map_done: 0,
       map_outputs: %{},
       reduce_out: %{},
-      reduce_queue: Enum.to_list(0..(state.nR - 1)),
+      reduce_queue: Enum.to_list(0..(nR - 1)),
       reduce_sent: 0,
       active_tasks: %{},
       completed_maps: MapSet.new(),
@@ -66,7 +66,7 @@ defmodule Master do
                                 # is a list of tuples {r, file}, where file
                                 # stores the map output to be processed by
                                 # reduce task r
-          IO.puts("Got map task complete from worker #{inspect(pid)}")
+          IO.puts("Got map task #{n} complete from worker #{inspect(pid)}")
 
           # Store each map output file under its reducer ID
           map_outputs =
@@ -92,7 +92,7 @@ defmodule Master do
 
         # failed worker
         {:DOWN, _, :process, pid, reason} ->
-          IO.puts("worker #{inspect(pid)} is down")
+          IO.puts("worker #{inspect(pid)} is down due to #{reason}")
 
           #remove idle worker
           idle_workers = List.delete(state.idle_workers, pid)
@@ -148,14 +148,14 @@ defmodule Master do
   # Make a map send function
   defp map_send(worker, acc) do
     case acc.map_queue do
-      [r | remaining] ->
+      [n | remaining] ->
         # Get file for this map
-        map_file = Map.get(acc.files, r, [])
+        map_file = Map.get(acc.files, n, [])
 
         # Send the map task
-        send(worker, {:map, r, map_file})
+        send(worker, {:map, n, map_file})
 
-        IO.puts("Sent map task #{r} to #{inspect(worker)}")
+        IO.puts("Sent map task #{n} to #{inspect(worker)}")
 
         # Remove the assigned task from the queue
         %{acc | map_queue: remaining}
@@ -166,7 +166,7 @@ defmodule Master do
           # the last map task, send all to reduce task
           acc.map_completed == acc.num_map_tasks ->
             # Get the workers available
-            workers = [pid | acc.idle_workers]
+            workers = [worker | acc.idle_workers]
 
             Enum.reduce(workers, acc, &reduce_send/2)
           # not the last
