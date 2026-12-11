@@ -22,12 +22,10 @@ defmodule Master do
       idle_workers: [],
       num_map_tasks: length(files),
       map_queue: Enum.to_list(0..(length(files) - 1)),
-      map_sent: 0,
       map_done: 0,
       map_outputs: %{},
       reduce_out: %{},
       reduce_queue: Enum.to_list(0..(nR - 1)),
-      reduce_sent: 0,
       active_tasks: %{},
       completed_maps: MapSet.new(),
       completed_reduces: MapSet.new(),
@@ -46,20 +44,7 @@ defmodule Master do
         {:idle, pid} -> # handshake by which worker pid announces that it is available
           IO.puts("Got idle from worker #{inspect(pid)}: handshake")
           Process.monitor(pid)
-
-          cond do
-            state.map_sent < state.num_map_tasks -> # send to do map task
-              map_send(pid, state)
-
-            state.map_done == state.num_map_tasks -> # send to do reduse task
-              reduce_send(pid, state)
-
-            state.map_sent != state.map_done -> # waiting for all map tasks to finsh but all map task are assind
-              %{state | idle_workers: [pid | state.idle_workers]}
-
-            true -> # all jobs assined / done
-              state
-          end
+          map_send(pid, state)
 
         # map worker completes
         {:map, pid, n, files} -> # Worker pid has completed map task n. list
@@ -76,8 +61,11 @@ defmodule Master do
               end)
             end)
 
-          map_completed = state.map_done + 1
-          state = %{state | map_done: map_completed, map_outputs: map_outputs}
+          completed_maps = MapSet.put(state.completed_maps, n)
+          map_done = state.map_done + 1
+          active_tasks = Map.delete(state.active_tasks, pid)
+
+          state = %{state | map_done: map_done, map_outputs: map_outputs, completed_maps: completed_maps, active_tasks: active_tasks}
 
           map_send(pid, state)
 
@@ -85,10 +73,19 @@ defmodule Master do
         {:reduce, pid, n, file} -> # Worker pid has completed reduce task n. file stores the output of the task.
           IO.puts("Got reduce task complete from worker #{inspect(pid)}")
 
+          completed_reduces = MapSet.put(state.completed_reduces, n)
           reduce_out = Map.put(state.reduce_out, n, file)
-          state = %{state | reduce_out: reduce_out}
+          active_tasks = Map.delete(state.active_tasks, pid)
 
-          reduce_send(pid, state)
+          state = %{state | reduce_out: reduce_out, completed_reduces: completed_reduces, active_tasks: active_tasks}
+
+          if MapSet.size(completed_reduces) == state.nR do
+            send(state.parent, {:done, reduce_out})
+            state
+          else
+            reduce_send(pid, state)
+          end
+
 
         # failed worker
         {:DOWN, _, :process, pid, reason} ->
@@ -98,49 +95,46 @@ defmodule Master do
           idle_workers = List.delete(state.idle_workers, pid)
           #pop the task that was assiigned
           {task, active_tasks} = Map.pop(state.active_tasks, pid)
+          state = %{state | active_tasks: active_tasks, idle_workers: idle_workers}
 
           case task do
+            # for doing a map task
             {:map, n} ->
-              #ressign if not completed
+              # adds to queue if not completed
               if MapSet.member?(state.completed_maps, n) do
-                %{state | active_tasks: active_tasks, idle_workers: idle_workers}
+                state
               else
-                case idle_workers do
-                  [next_worker | rest_idle] ->
-                    split = Enum.at(state.files, n)
-                    send(next_worker, {:map, n, split, state.nR})
-                    #5sec straggler timer start
-                    active_tasks = Map.put(active_tasks, next_worker, {:map, n})
-                    %{state | active_tasks: active_tasks, idle_workers: rest_idle}
-
+                state = %{state | map_queue: [n | state.map_queue]}
+                # resinges if free worker
+                case state.idle_workers do
+                  [next_worker | rest] ->
+                    map_send(next_worker, %{state | idle_workers: rest})
                   [] ->
-                    #no idle workers wait for one to become idle
-                    pending_maps = Enum.uniq([n | state.pending_maps])
-                    %{state | active_tasks: active_tasks, idle_workers: idle_workers, pending_maps: pending_maps}
+                    state
                 end
               end
 
-            {:reduce, n} ->
-              if MapSet.member?(state.completed_reduces, n) do
-                %{state | active_tasks: active_tasks, idle_workers: idle_workers}
+            # for when a reduce task
+            {:reduce, r} ->
+              # adds to queue if not completed
+              if MapSet.member?(state.completed_reduces, r) do
+                state
               else
-                case idle_workers do
-                  [next_worker | rest_idle] ->
-                    files = Map.get(state.map_outputs, n, [])
-                    send(next_worker, {:reduce, n, files})
-                    #5sec straggler timer start
-                    active_tasks = Map.put(active_tasks, next_worker, {:reduce, n})
-                    %{state | active_tasks: active_tasks, idle_workers: rest_idle}
-
+                state = %{state | reduce_queue: [r | state.reduce_queue]}
+                # resinges if free worker
+                case state.idle_workers do
+                  [next_worker | rest] ->
+                    reduce_send(next_worker, %{state | idle_workers: rest})
                   [] ->
-                    pending_reduces = Enum.uniq([n | state.pending_reduces])
-                    %{state | active_tasks: active_tasks, idle_workers: [], pending_reduces: pending_reduces}
+                    state
                 end
               end
 
-              nil ->
-              %{state | active_tasks: active_tasks, idle_workers: idle_workers}
+            # for when not doing a task
+            nil ->
+              state
           end
+
         end # receive
     run(state)
   end # run
@@ -150,25 +144,31 @@ defmodule Master do
     case acc.map_queue do
       [n | remaining] ->
         # Get file for this map
-        map_file = Map.get(acc.files, n, [])
+        map_file = Enum.at(acc.files, n)
 
         # Send the map task
-        send(worker, {:map, n, map_file})
+        send(worker, {:map, n, map_file, acc.nR})
+        active_tasks = Map.put(acc.active_tasks, worker, {:map, n})
 
         IO.puts("Sent map task #{n} to #{inspect(worker)}")
 
         # Remove the assigned task from the queue
-        %{acc | map_queue: remaining}
+        %{acc | map_queue: remaining, active_tasks: active_tasks}
 
       [] ->
         # check if last
         cond do
           # the last map task, send all to reduce task
-          acc.map_completed == acc.num_map_tasks ->
+          acc.map_done == acc.num_map_tasks ->
             # Get the workers available
             workers = [worker | acc.idle_workers]
 
-            Enum.reduce(workers, acc, &reduce_send/2)
+            acc = %{acc | idle_workers: []}
+
+            Enum.reduce(workers, acc, fn w, state ->
+              reduce_send(w, state)
+            end)
+
           # not the last
           true ->
             %{acc | idle_workers: [worker | acc.idle_workers]}
@@ -185,11 +185,12 @@ defmodule Master do
 
         # Send the reduce task
         send(worker, {:reduce, r, reducer_files})
+        active_tasks = Map.put(acc.active_tasks, worker, {:reduce, r})
 
         IO.puts("Sent reduce task #{r} to #{inspect(worker)}")
 
         # Remove the assigned task from the queue
-        %{acc | reduce_queue: remaining}
+        %{acc | reduce_queue: remaining, active_tasks: active_tasks}
 
       [] ->
         # No reduce tasks left, worker becomes idle
